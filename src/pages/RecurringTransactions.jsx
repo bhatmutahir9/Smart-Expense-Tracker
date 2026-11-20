@@ -16,11 +16,34 @@ const today = () => {
     .split('T')[0]
 }
 
+const expenseCategories = [
+  'Food',
+  'Shopping',
+  'Transport',
+  'Bills',
+  'Entertainment',
+  'Health',
+  'Education',
+  'Other',
+]
+
+const incomeCategories = ['Salary', 'Freelance', 'Other']
+
+const normalizeCategory = (value) => {
+  const normalized = String(value || '').trim().toLowerCase()
+
+  // Keep Rent under the app's existing Bills category.
+  if (normalized === 'rent') return 'Bills'
+
+  const allCategories = [...expenseCategories, ...incomeCategories]
+  return allCategories.find((category) => category.toLowerCase() === normalized) || String(value || '').trim()
+}
+
 const initialForm = {
   title: '',
   amount: '',
   type: 'expense',
-  category: '',
+  category: 'Food',
   description: '',
   frequency: 'monthly',
   start_date: today(),
@@ -94,12 +117,6 @@ export default function RecurringTransactions() {
 
   const [modalOpen, setModalOpen] = useState(false)
   const [editingId, setEditingId] = useState(null)
-
-  // Individual payment amount editor.
-  const [paymentModalOpen, setPaymentModalOpen] = useState(false)
-  const [editingPayment, setEditingPayment] = useState(null)
-  const [paymentAmount, setPaymentAmount] = useState('')
-  const [savingPaymentAmount, setSavingPaymentAmount] = useState(false)
 
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('all')
@@ -176,13 +193,20 @@ export default function RecurringTransactions() {
   const updateField = (event) => {
     const { name, value } = event.target
 
-    setForm((previous) => ({
-      ...previous,
-      [name]: value,
-      ...(name === 'type' && value === 'income'
-        ? { end_date: '' }
-        : {}),
-    }))
+    setForm((previous) => {
+      if (name === 'type') {
+        return {
+          ...previous,
+          type: value,
+          category: value === 'income' ? 'Salary' : 'Food',
+        }
+      }
+
+      return {
+        ...previous,
+        [name]: value,
+      }
+    })
   }
 
   const openCreateModal = () => {
@@ -200,11 +224,11 @@ export default function RecurringTransactions() {
       title: rule.title,
       amount: String(rule.amount),
       type: rule.type,
-      category: rule.category,
+      category: normalizeCategory(rule.category),
       description: rule.description || '',
       frequency: rule.frequency,
       start_date: rule.start_date,
-      end_date: rule.type === 'expense' ? rule.end_date || '' : '',
+      end_date: rule.end_date || '',
     })
 
     setError('')
@@ -220,7 +244,6 @@ export default function RecurringTransactions() {
     setError('')
   }
 
-  // Create or update recurring rule.
   const handleSubmit = async (event) => {
     event.preventDefault()
 
@@ -242,11 +265,7 @@ export default function RecurringTransactions() {
       return
     }
 
-    if (
-      form.type === 'expense' &&
-      form.end_date &&
-      form.end_date < form.start_date
-    ) {
+    if (form.end_date && form.end_date < form.start_date) {
       setError('End date cannot be before start date.')
       return
     }
@@ -259,14 +278,11 @@ export default function RecurringTransactions() {
       title: form.title.trim(),
       amount: Number(form.amount),
       type: form.type,
-      category: form.category.trim(),
+      category: normalizeCategory(form.category),
       description: form.description.trim() || null,
       frequency: form.frequency,
       start_date: form.start_date,
-      end_date:
-        form.type === 'income'
-          ? null
-          : form.end_date || null,
+      end_date: form.end_date || null,
     }
 
     try {
@@ -279,18 +295,7 @@ export default function RecurringTransactions() {
 
         if (updateError) throw updateError
 
-        // Update pending cycles only.
-        // Completed historical payments are preserved.
-        const { error: paymentUpdateError } = await supabase
-          .from('recurring_transaction_payments')
-          .update({ amount: payload.amount })
-          .eq('recurring_transaction_id', editingId)
-          .eq('user_id', user.id)
-          .eq('payment_status', 'pending')
-
-        if (paymentUpdateError) throw paymentUpdateError
-
-        setSuccess('Recurring transaction and pending payments updated.')
+        setSuccess('Recurring transaction updated.')
       } else {
         const { error: insertError } = await supabase
           .from('recurring_transactions')
@@ -317,75 +322,8 @@ export default function RecurringTransactions() {
     }
   }
 
-  // Open the amount editor for an individual history entry.
-  const openPaymentEditor = (payment) => {
-    setEditingPayment(payment)
-    setPaymentAmount(String(payment.amount ?? ''))
-    setError('')
-    setSuccess('')
-    setPaymentModalOpen(true)
-  }
-
-  const closePaymentEditor = () => {
-    if (savingPaymentAmount) return
-
-    setPaymentModalOpen(false)
-    setEditingPayment(null)
-    setPaymentAmount('')
-  }
-
-  // Update the selected payment, its linked transaction,
-  // the recurring rule, and all pending cycles through one RPC.
-  const handlePaymentAmountSave = async (event) => {
-    event.preventDefault()
-
-    if (!user?.id || !editingPayment) {
-      setError('Please log in again.')
-      return
-    }
-
-    const amount = Number(paymentAmount)
-
-    if (!Number.isFinite(amount) || amount <= 0) {
-      setError('Enter a valid amount greater than zero.')
-      return
-    }
-
-    setSavingPaymentAmount(true)
-    setError('')
-    setSuccess('')
-
-    try {
-      const { error: rpcError } = await supabase.rpc(
-        'update_recurring_payment_amount',
-        {
-          p_payment_id: editingPayment.id,
-          p_amount: amount,
-        }
-      )
-
-      if (rpcError) throw rpcError
-
-      setPaymentModalOpen(false)
-      setEditingPayment(null)
-      setPaymentAmount('')
-
-      const refreshed = await refreshData()
-
-      if (refreshed) {
-        setSuccess(
-          'Amount updated successfully. The payment history, linked transaction, recurring rule and pending cycles are synchronized.'
-        )
-      }
-    } catch (err) {
-      console.error('Payment amount update failed:', err)
-      setError(err.message || 'Could not update payment amount.')
-    } finally {
-      setSavingPaymentAmount(false)
-    }
-  }
-
-  // Mark income as received or expense as paid.
+  // Income uses "Received"; expenses use "Paid".
+  // The database RPC handles the linked transaction creation/deletion.
   const togglePayment = async (payment) => {
     if (!user?.id || updatingPayment) return
 
@@ -502,64 +440,7 @@ export default function RecurringTransactions() {
     return latest
   }, [payments])
 
-  const currentDate = today()
-
-  const activeRules = useMemo(
-    () =>
-      rules.filter((rule) => {
-        const hasStarted =
-          !rule.start_date || rule.start_date <= currentDate
-
-        const hasNotExpired =
-          rule.type === 'income' ||
-          !rule.end_date ||
-          rule.end_date >= currentDate
-
-        return (
-          rule.is_active === true &&
-          hasStarted &&
-          hasNotExpired
-        )
-      }),
-    [rules, currentDate]
-  )
-
-  const totalRecurringIncome = useMemo(
-    () =>
-      activeRules
-        .filter((rule) => rule.type === 'income')
-        .reduce(
-          (total, rule) => total + Number(rule.amount || 0),
-          0
-        ),
-    [activeRules]
-  )
-
-  const totalRecurringExpenses = useMemo(
-    () =>
-      activeRules
-        .filter((rule) => rule.type === 'expense')
-        .reduce(
-          (total, rule) => total + Number(rule.amount || 0),
-          0
-        ),
-    [activeRules]
-  )
-
-  const monthlyExpenses = useMemo(
-    () =>
-      activeRules
-        .filter(
-          (rule) =>
-            rule.type === 'expense' &&
-            rule.frequency === 'monthly'
-        )
-        .reduce(
-          (total, rule) => total + Number(rule.amount || 0),
-          0
-        ),
-    [activeRules]
-  )
+  const activeRules = rules.filter((rule) => rule.is_active)
 
   const pendingPayments = payments.filter(
     (payment) => payment.payment_status === 'pending'
@@ -569,10 +450,44 @@ export default function RecurringTransactions() {
     (payment) => payment.payment_status === 'paid'
   )
 
+  // Convert every active recurring rule into its average monthly value.
+  // This prevents weekly, daily, and yearly rules from being omitted
+  // from the monthly income/expense overview.
+  const getMonthlyEquivalent = (rule) => {
+    const amount = Number(rule.amount || 0)
+
+    switch (String(rule.frequency || '').trim().toLowerCase()) {
+      case 'daily':
+        return amount * (365.25 / 12)
+      case 'weekly':
+        return amount * (52.1775 / 12)
+      case 'monthly':
+        return amount
+      case 'yearly':
+        return amount / 12
+      default:
+        return 0
+    }
+  }
+
+  const monthlyExpenses = activeRules
+    .filter(
+      (rule) =>
+        String(rule.type || '').trim().toLowerCase() === 'expense'
+    )
+    .reduce((total, rule) => total + getMonthlyEquivalent(rule), 0)
+
+  const monthlyIncome = activeRules
+    .filter(
+      (rule) =>
+        String(rule.type || '').trim().toLowerCase() === 'income'
+    )
+    .reduce((total, rule) => total + getMonthlyEquivalent(rule), 0)
+
   const filteredRules = rules.filter((rule) => {
     const matchesSearch =
-      (rule.title || '').toLowerCase().includes(search.toLowerCase()) ||
-      (rule.category || '').toLowerCase().includes(search.toLowerCase())
+      rule.title.toLowerCase().includes(search.toLowerCase()) ||
+      rule.category.toLowerCase().includes(search.toLowerCase())
 
     const latestPayment = latestPaymentByRule[rule.id]
 
@@ -590,18 +505,18 @@ export default function RecurringTransactions() {
   )
 
   return (
-    <div className="min-h-screen bg-[#F3F7FB] px-3 py-5 text-slate-900 sm:px-5 lg:px-7">
+    <div className="min-h-screen bg-[#f6f7fb] px-3 py-5 text-slate-900 sm:px-5 lg:px-7">
       <div className="mx-auto max-w-7xl space-y-5">
 
         {/* Header */}
         <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
-            <div className="mb-1.5 flex items-center gap-2 text-xs font-bold uppercase tracking-[0.14em] text-[#3973B9]">
+            <div className="mb-1.5 flex items-center gap-2 text-xs font-bold uppercase tracking-[0.14em] text-indigo-600">
               <Repeat size={15} />
               Financial Management
             </div>
 
-            <h1 className="text-2xl font-bold tracking-tight text-[#102A43] sm:text-[28px]">
+            <h1 className="text-2xl font-bold tracking-tight sm:text-[28px]">
               Recurring Transactions
             </h1>
 
@@ -614,7 +529,7 @@ export default function RecurringTransactions() {
             <button
               onClick={() => refreshData(true)}
               disabled={syncing}
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-600 shadow-sm transition hover:border-[#D8E6F4] hover:text-[#3973B9] disabled:opacity-60 sm:flex-none"
+              className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-600 shadow-sm transition hover:border-indigo-200 hover:text-indigo-600 disabled:opacity-60 sm:flex-none"
             >
               <RefreshCw size={16} className={syncing ? 'animate-spin' : ''} />
               Refresh
@@ -622,7 +537,7 @@ export default function RecurringTransactions() {
 
             <button
               onClick={openCreateModal}
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#102A43] px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-[#102A43]/15 transition hover:bg-[#173D60] sm:flex-none"
+              className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-indigo-600/20 transition hover:bg-indigo-700 sm:flex-none"
             >
               <Plus size={17} />
               Add Recurring
@@ -647,13 +562,13 @@ export default function RecurringTransactions() {
           />
         )}
 
-        {/* Summary Cards */}
+        {/* Summary cards */}
         <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
           <SummaryCard
             title="Total Rules"
             value={rules.length}
             icon={<Repeat size={18} />}
-            color="blue"
+            color="indigo"
           />
 
           <SummaryCard
@@ -678,18 +593,15 @@ export default function RecurringTransactions() {
           />
         </div>
 
-        {/* Income and Expense Overview */}
+        {/* Income and expense overview */}
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className="flex items-center justify-between rounded-2xl border border-emerald-100 bg-white p-4 shadow-sm">
             <div>
               <p className="text-xs font-medium text-slate-500">
-                Active Recurring Income
+                Monthly Recurring Income
               </p>
               <p className="mt-1 text-xl font-bold tracking-tight text-emerald-600">
-                {currency(totalRecurringIncome)}
-              </p>
-              <p className="mt-1 text-[11px] text-slate-400">
-                Total of all active income rules
+                {currency(monthlyIncome)}
               </p>
             </div>
             <div className="rounded-xl bg-emerald-50 p-2.5 text-emerald-600">
@@ -700,13 +612,10 @@ export default function RecurringTransactions() {
           <div className="flex items-center justify-between rounded-2xl border border-rose-100 bg-white p-4 shadow-sm">
             <div>
               <p className="text-xs font-medium text-slate-500">
-                Active Recurring Expenses
+                Monthly Recurring Expenses
               </p>
               <p className="mt-1 text-xl font-bold tracking-tight text-rose-600">
-                {currency(totalRecurringExpenses)}
-              </p>
-              <p className="mt-1 text-[11px] text-slate-400">
-                Total of all active expense rules
+                {currency(monthlyExpenses)}
               </p>
             </div>
             <div className="rounded-xl bg-rose-50 p-2.5 text-rose-600">
@@ -715,13 +624,13 @@ export default function RecurringTransactions() {
           </div>
         </div>
 
-        {/* Upcoming and Pending */}
+        {/* Upcoming and pending */}
         <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-5">
           <SectionHeading
             icon={<CalendarDays size={19} />}
             title="Upcoming & Pending"
             subtitle="Billing cycles waiting for confirmation"
-            color="blue"
+            color="indigo"
           />
 
           {loading ? (
@@ -741,7 +650,7 @@ export default function RecurringTransactions() {
                 return (
                   <div
                     key={payment.id}
-                    className="flex flex-col justify-between gap-3 rounded-xl border border-slate-100 bg-[#F3F7FB]/70 p-3.5 transition hover:border-[#D8E6F4] sm:flex-row sm:items-center"
+                    className="flex flex-col justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 transition hover:border-slate-200 sm:flex-row sm:items-center"
                   >
                     <div className="flex min-w-0 items-center gap-3">
                       <div
@@ -780,7 +689,7 @@ export default function RecurringTransactions() {
                         className={`min-w-[125px] rounded-lg px-3 py-2 text-xs font-bold text-white shadow-sm transition disabled:cursor-not-allowed disabled:opacity-50 ${
                           isIncome
                             ? 'bg-emerald-600 hover:bg-emerald-700'
-                            : 'bg-[#102A43] hover:bg-[#173D60]'
+                            : 'bg-indigo-600 hover:bg-indigo-700'
                         }`}
                       >
                         {updatingPayment === payment.id
@@ -797,14 +706,14 @@ export default function RecurringTransactions() {
           )}
         </section>
 
-        {/* Payment History */}
+        {/* Payment history */}
         <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
           <div className="border-b border-slate-100 px-4 py-4 sm:px-5">
             <SectionHeading
               icon={<History size={19} />}
               title="Payment History"
               subtitle="A record of every recurring billing cycle"
-              color="blue"
+              color="violet"
             />
           </div>
 
@@ -826,7 +735,7 @@ export default function RecurringTransactions() {
                 return (
                   <div
                     key={payment.id}
-                    className="flex flex-col justify-between gap-3 px-4 py-3.5 transition hover:bg-[#F3F7FB]/70 sm:flex-row sm:items-center sm:px-5"
+                    className="flex flex-col justify-between gap-3 px-4 py-3.5 transition hover:bg-slate-50/70 sm:flex-row sm:items-center sm:px-5"
                   >
                     <div className="flex min-w-0 items-center gap-3">
                       <div
@@ -843,11 +752,9 @@ export default function RecurringTransactions() {
                         <p className="truncate text-sm font-semibold text-slate-800">
                           {rule?.title || 'Recurring transaction'}
                         </p>
-
                         <p className="mt-0.5 text-xs text-slate-500">
                           {rule?.category || 'Transaction'} · {dateFormat(payment.due_date)}
                         </p>
-
                         {isPaid && payment.paid_at && (
                           <p className="mt-0.5 text-[11px] text-slate-400">
                             {isIncome ? 'Received' : 'Paid'} on{' '}
@@ -857,7 +764,7 @@ export default function RecurringTransactions() {
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end">
+                    <div className="flex items-center justify-between gap-3 sm:justify-end">
                       <p className={`text-sm font-bold ${isIncome ? 'text-emerald-600' : 'text-slate-900'}`}>
                         {isIncome ? '+' : '-'}{currency(payment.amount)}
                       </p>
@@ -874,27 +781,15 @@ export default function RecurringTransactions() {
                           : 'Pending'}
                       </span>
 
-                      {/* NEW: Edit this individual payment amount */}
                       <button
-                        type="button"
-                        onClick={() => openPaymentEditor(payment)}
-                        disabled={savingPaymentAmount || updatingPayment !== null}
-                        title="Edit payment amount"
-                        className="rounded-lg border border-slate-200 p-2 text-slate-500 transition hover:border-[#D8E6F4] hover:bg-[#EDF4FB] hover:text-[#3973B9] disabled:opacity-50"
-                      >
-                        <Pencil size={15} />
-                      </button>
-
-                      <button
-                        type="button"
                         onClick={() => togglePayment(payment)}
-                        disabled={updatingPayment !== null || savingPaymentAmount}
+                        disabled={updatingPayment !== null}
                         title={
                           isPaid
                             ? isIncome ? 'Undo received' : 'Undo paid'
                             : isIncome ? 'Mark received' : 'Mark paid'
                         }
-                        className="rounded-lg border border-slate-200 p-2 text-slate-500 transition hover:border-[#D8E6F4] hover:bg-[#EDF4FB] hover:text-[#3973B9] disabled:opacity-50"
+                        className="rounded-lg border border-slate-200 p-2 text-slate-500 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-600 disabled:opacity-50"
                       >
                         {updatingPayment === payment.id ? (
                           <RefreshCw size={15} className="animate-spin" />
@@ -912,12 +807,12 @@ export default function RecurringTransactions() {
           )}
         </section>
 
-        {/* All Recurring Rules */}
+        {/* All recurring rules */}
         <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
           <div className="border-b border-slate-100 p-4 sm:p-5">
             <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-center">
               <div>
-                <h2 className="text-base font-bold text-[#102A43]">
+                <h2 className="text-base font-bold text-slate-900">
                   All Recurring Transactions
                 </h2>
                 <p className="mt-1 text-xs text-slate-500">
@@ -935,14 +830,14 @@ export default function RecurringTransactions() {
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
                     placeholder="Search transactions..."
-                    className="w-full rounded-xl border border-slate-200 bg-[#F3F7FB] py-2 pl-9 pr-3 text-xs outline-none transition focus:border-[#3973B9] focus:bg-white sm:w-52"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-xs outline-none transition focus:border-indigo-400 focus:bg-white sm:w-52"
                   />
                 </div>
 
                 <select
                   value={filter}
                   onChange={(event) => setFilter(event.target.value)}
-                  className="rounded-xl border border-slate-200 bg-[#F3F7FB] px-3 py-2 text-xs outline-none focus:border-[#3973B9]"
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs outline-none focus:border-indigo-400"
                 >
                   <option value="all">All transactions</option>
                   <option value="pending">Latest cycle pending</option>
@@ -970,7 +865,7 @@ export default function RecurringTransactions() {
                 return (
                   <div
                     key={rule.id}
-                    className="flex flex-col justify-between gap-3 p-4 transition hover:bg-[#F3F7FB]/60 sm:flex-row sm:items-center sm:px-5"
+                    className="flex flex-col justify-between gap-3 p-4 transition hover:bg-slate-50/60 sm:flex-row sm:items-center sm:px-5"
                   >
                     <div className="flex min-w-0 items-start gap-3">
                       <div
@@ -1064,13 +959,13 @@ export default function RecurringTransactions() {
           )}
         </section>
 
-        {/* Create / Edit Recurring Rule Modal */}
+        {/* Create / Edit Modal */}
         {modalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/40 p-3 backdrop-blur-[3px]">
             <div className="my-auto w-full max-w-lg overflow-hidden rounded-2xl border border-white/60 bg-white shadow-2xl">
               <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 sm:px-6">
                 <div>
-                  <h2 className="text-lg font-bold text-[#102A43]">
+                  <h2 className="text-lg font-bold text-slate-900">
                     {editingId ? 'Edit Recurring Rule' : 'New Recurring Rule'}
                   </h2>
                   <p className="mt-0.5 text-xs text-slate-500">
@@ -1079,7 +974,6 @@ export default function RecurringTransactions() {
                 </div>
 
                 <button
-                  type="button"
                   onClick={closeModal}
                   disabled={saving}
                   className="rounded-lg p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
@@ -1132,15 +1026,25 @@ export default function RecurringTransactions() {
                 </div>
 
                 <div>
-                  <label className="form-label">Category</label>
-                  <input
+                  <label className="form-label" htmlFor="recurring-category">Category</label>
+                  <select
+                    id="recurring-category"
                     name="category"
                     value={form.category}
                     onChange={updateField}
-                    placeholder="e.g. Housing, Salary, Subscription"
                     className="form-input"
                     required
-                  />
+                  >
+                    {!([...expenseCategories, ...incomeCategories].includes(form.category)) && (
+                      <option value={form.category}>{form.category} (existing category)</option>
+                    )}
+                    {(form.type === 'income' ? incomeCategories : expenseCategories).map((category) => (
+                      <option key={category} value={category}>{category}</option>
+                    ))}
+                  </select>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    Choose the same category used by your transactions and budgets. Rent is grouped under Bills.
+                  </p>
                 </div>
 
                 <div>
@@ -1158,7 +1062,7 @@ export default function RecurringTransactions() {
                   </select>
                 </div>
 
-                <div className={form.type === 'expense' ? 'grid grid-cols-2 gap-3' : ''}>
+                <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="form-label">Start Date</label>
                     <input
@@ -1171,26 +1075,18 @@ export default function RecurringTransactions() {
                     />
                   </div>
 
-                  {form.type === 'expense' && (
-                    <div>
-                      <label className="form-label">End Date (Optional)</label>
-                      <input
-                        name="end_date"
-                        type="date"
-                        min={form.start_date}
-                        value={form.end_date}
-                        onChange={updateField}
-                        className="form-input"
-                      />
-                    </div>
-                  )}
+                  <div>
+                    <label className="form-label">End Date (Optional)</label>
+                    <input
+                      name="end_date"
+                      type="date"
+                      min={form.start_date}
+                      value={form.end_date}
+                      onChange={updateField}
+                      className="form-input"
+                    />
+                  </div>
                 </div>
-
-                {form.type === 'income' && (
-                  <p className="rounded-lg border border-emerald-100 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
-                    Income will continue without an end date. You can pause it whenever you want.
-                  </p>
-                )}
 
                 <div>
                   <label className="form-label">Description (Optional)</label>
@@ -1223,104 +1119,13 @@ export default function RecurringTransactions() {
                   <button
                     type="submit"
                     disabled={saving}
-                    className="flex-1 rounded-xl bg-[#102A43] py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#173D60] disabled:opacity-60"
+                    className="flex-1 rounded-xl bg-indigo-600 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-60"
                   >
                     {saving
                       ? 'Saving...'
                       : editingId
                         ? 'Save Changes'
                         : 'Create Recurring Rule'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
-
-        {/* NEW: Edit Payment Amount Modal */}
-        {paymentModalOpen && editingPayment && (
-          <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-slate-950/50 p-3 backdrop-blur-[3px]">
-            <div className="my-auto w-full max-w-md overflow-hidden rounded-2xl border border-white/60 bg-white shadow-2xl">
-              <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-                <div>
-                  <h2 className="text-lg font-bold text-[#102A43]">
-                    Edit Payment Amount
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    Update this individual billing cycle.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={closePaymentEditor}
-                  disabled={savingPaymentAmount}
-                  className="rounded-lg p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
-                >
-                  <X size={19} />
-                </button>
-              </div>
-
-              <form onSubmit={handlePaymentAmountSave} className="space-y-4 p-5">
-                <div className="rounded-xl border border-slate-100 bg-[#F3F7FB] p-3.5">
-                  <p className="text-sm font-semibold text-[#102A43]">
-                    {ruleById[editingPayment.recurring_transaction_id]?.title ||
-                      'Recurring transaction'}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Due date: {dateFormat(editingPayment.due_date)}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Current amount: {currency(editingPayment.amount)}
-                  </p>
-                  <p className="mt-1 text-xs font-semibold text-slate-500">
-                    Status: {editingPayment.payment_status === 'paid' ? 'Paid / Received' : 'Pending'}
-                  </p>
-                </div>
-
-                <div>
-                  <label className="form-label">New Amount (₹)</label>
-                  <input
-                    type="number"
-                    min="0.01"
-                    step="0.01"
-                    value={paymentAmount}
-                    onChange={(event) => setPaymentAmount(event.target.value)}
-                    placeholder="Enter new amount"
-                    className="form-input"
-                    autoFocus
-                    required
-                  />
-                </div>
-
-                <p className="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2.5 text-xs leading-5 text-blue-700">
-                  Saving will also update the recurring rule and its pending
-                  payment cycles. If this payment is already completed, its
-                  linked transaction will be updated too.
-                </p>
-
-                {error && (
-                  <p className="rounded-lg border border-red-100 bg-red-50 p-2.5 text-xs text-red-600">
-                    {error}
-                  </p>
-                )}
-
-                <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row">
-                  <button
-                    type="button"
-                    onClick={closePaymentEditor}
-                    disabled={savingPaymentAmount}
-                    className="flex-1 rounded-xl border border-slate-200 py-2.5 text-sm font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-60"
-                  >
-                    Cancel
-                  </button>
-
-                  <button
-                    type="submit"
-                    disabled={savingPaymentAmount}
-                    className="flex-1 rounded-xl bg-[#102A43] py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#173D60] disabled:opacity-60"
-                  >
-                    {savingPaymentAmount ? 'Updating...' : 'Save Amount'}
                   </button>
                 </div>
               </form>
@@ -1340,35 +1145,34 @@ export default function RecurringTransactions() {
 
         .form-input {
           width: 100%;
-          border: 1px solid #D8E6F4;
+          border: 1px solid #e2e8f0;
           border-radius: 10px;
-          background: #F3F7FB;
+          background: #f8fafc;
           padding: 10px 11px;
-          color: #102A43;
+          color: #0f172a;
           outline: none;
           font-size: 13px;
           transition: border-color 150ms, box-shadow 150ms, background 150ms;
         }
 
         .form-input:focus {
-          border-color: #3973B9;
+          border-color: #818cf8;
           background: white;
-          box-shadow: 0 0 0 3px rgb(57 115 185 / 10%);
+          box-shadow: 0 0 0 3px rgb(99 102 241 / 10%);
         }
 
         .form-input option {
           background: white;
-          color: #102A43;
+          color: #0f172a;
         }
       `}</style>
     </div>
   )
 }
 
-// Summary Card Component
 function SummaryCard({ title, value, icon, color }) {
   const colors = {
-    blue: 'bg-[#EDF4FB] text-[#3973B9]',
+    indigo: 'bg-indigo-50 text-indigo-600',
     amber: 'bg-amber-50 text-amber-600',
     emerald: 'bg-emerald-50 text-emerald-600',
     rose: 'bg-rose-50 text-rose-600',
@@ -1383,14 +1187,13 @@ function SummaryCard({ title, value, icon, color }) {
         </div>
       </div>
 
-      <p className="mt-3 break-words text-xl font-bold tracking-tight text-[#102A43] sm:text-2xl">
+      <p className="mt-3 break-words text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
         {value}
       </p>
     </div>
   )
 }
 
-// Alert Component
 function Alert({ type, message, onClose }) {
   const styles = type === 'error'
     ? 'border-red-200 bg-red-50 text-red-700'
@@ -1399,21 +1202,17 @@ function Alert({ type, message, onClose }) {
   return (
     <div className={`flex items-start justify-between gap-3 rounded-xl border px-3.5 py-3 text-xs font-medium ${styles}`}>
       <span className="break-words">{message}</span>
-      <button
-        type="button"
-        onClick={onClose}
-        aria-label="Dismiss message"
-      >
+      <button onClick={onClose} aria-label="Dismiss message">
         <X size={15} />
       </button>
     </div>
   )
 }
 
-// Section Heading Component
 function SectionHeading({ icon, title, subtitle, color }) {
   const colors = {
-    blue: 'bg-[#EDF4FB] text-[#3973B9]',
+    indigo: 'bg-indigo-50 text-indigo-600',
+    violet: 'bg-violet-50 text-violet-600',
   }
 
   return (
@@ -1422,47 +1221,43 @@ function SectionHeading({ icon, title, subtitle, color }) {
         {icon}
       </div>
       <div>
-        <h2 className="text-sm font-bold text-[#102A43]">{title}</h2>
+        <h2 className="text-sm font-bold text-slate-900">{title}</h2>
         <p className="mt-0.5 text-[11px] text-slate-500">{subtitle}</p>
       </div>
     </div>
   )
 }
 
-// Loading Component
 function LoadingState({ text }) {
   return (
     <div className="py-9 text-center text-xs text-slate-500">
-      <RefreshCw size={18} className="mx-auto mb-2 animate-spin text-[#3973B9]" />
+      <RefreshCw size={18} className="mx-auto mb-2 animate-spin text-indigo-500" />
       {text}
     </div>
   )
 }
 
-// Empty State Component
 function EmptyState({ icon, title, description }) {
   return (
-    <div className="rounded-xl bg-[#F3F7FB]/80 px-4 py-8 text-center">
-      <div className="mx-auto mb-2 flex h-11 w-11 items-center justify-center rounded-xl bg-white text-[#3973B9] shadow-sm">
+    <div className="rounded-xl bg-slate-50/80 px-4 py-8 text-center">
+      <div className="mx-auto mb-2 flex h-11 w-11 items-center justify-center rounded-xl bg-white text-slate-400 shadow-sm">
         {icon}
       </div>
-      <p className="text-sm font-semibold text-[#102A43]">{title}</p>
+      <p className="text-sm font-semibold text-slate-700">{title}</p>
       <p className="mt-1 text-xs text-slate-500">{description}</p>
     </div>
   )
 }
 
-// Action Button Component
 function ActionButton({ children, title, onClick, danger = false }) {
   return (
     <button
-      type="button"
       onClick={onClick}
       title={title}
       className={`rounded-lg border border-slate-200 p-2 transition ${
         danger
           ? 'text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600'
-          : 'text-slate-500 hover:border-[#D8E6F4] hover:bg-[#EDF4FB] hover:text-[#3973B9]'
+          : 'text-slate-500 hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-600'
       }`}
     >
       {children}

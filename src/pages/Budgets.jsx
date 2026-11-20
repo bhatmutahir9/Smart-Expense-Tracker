@@ -35,6 +35,16 @@ const categories = [
   'Other',
 ]
 
+const normalizeCategory = (value) => {
+  const normalized = String(value || 'Other').trim().toLowerCase()
+
+  // Rent is treated as a Bills subcategory so existing Rent/rent records
+  // continue to count against the existing Bills budget.
+  if (normalized === 'rent') return 'bills'
+
+  return normalized
+}
+
 const categoryIcons = {
   Food: Utensils,
   Shopping: ShoppingBag,
@@ -196,7 +206,7 @@ export default function Budgets() {
 
   const spendingByCategory = useMemo(() => {
     return transactions.reduce((result, transaction) => {
-      const category = transaction.category || 'Other'
+      const category = normalizeCategory(transaction.category)
 
       result[category] =
         (result[category] || 0) + Number(transaction.amount || 0)
@@ -213,7 +223,7 @@ export default function Budgets() {
 
     const totalSpent = budgets.reduce(
       (sum, budget) =>
-        sum + (spendingByCategory[budget.category] || 0),
+        sum + (spendingByCategory[normalizeCategory(budget.category)] || 0),
       0
     )
 
@@ -233,7 +243,9 @@ export default function Budgets() {
 
     const availableCategory = categories.find(
       (category) =>
-        !budgets.some((budget) => budget.category === category)
+        !budgets.some(
+          (budget) => normalizeCategory(budget.category) === normalizeCategory(category)
+        )
     )
 
     setForm({
@@ -248,7 +260,7 @@ export default function Budgets() {
     setEditingId(budget.id)
 
     setForm({
-      category: budget.category,
+      category: categories.find((category) => normalizeCategory(category) === normalizeCategory(budget.category)) || budget.category,
       monthly_limit: String(budget.monthly_limit),
     })
 
@@ -282,7 +294,7 @@ export default function Budgets() {
 
     const duplicate = budgets.some(
       (budget) =>
-        budget.category === form.category &&
+        normalizeCategory(budget.category) === normalizeCategory(form.category) &&
         budget.id !== editingId
     )
 
@@ -297,7 +309,7 @@ export default function Budgets() {
     try {
       const payload = {
         user_id: user.id,
-        category: form.category,
+        category: categories.find((category) => normalizeCategory(category) === normalizeCategory(form.category)) || form.category.trim(),
         monthly_limit: amount,
         month: selectedMonth,
       }
@@ -611,11 +623,14 @@ export default function Budgets() {
           ) : (
             <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
               {budgets.map((budget) => {
-                const Icon =
-                  categoryIcons[budget.category] || Briefcase
+                const canonicalCategory =
+                  categories.find(
+                    (category) => normalizeCategory(category) === normalizeCategory(budget.category)
+                  ) || budget.category
+                const Icon = categoryIcons[canonicalCategory] || Briefcase
 
                 const spent =
-                  spendingByCategory[budget.category] || 0
+                  spendingByCategory[normalizeCategory(budget.category)] || 0
 
                 const limit = Number(budget.monthly_limit || 0)
                 const percentage =
@@ -813,10 +828,13 @@ export default function Budgets() {
                   required
                   className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700 outline-none transition focus:border-[#3973B9] focus:ring-4 focus:ring-[#D8E6F4]"
                 >
+                  {!categories.some((category) => normalizeCategory(category) === normalizeCategory(form.category)) && (
+                    <option value={form.category}>{form.category} (existing category)</option>
+                  )}
                   {categories.map((category) => {
                     const alreadyUsed = budgets.some(
                       (budget) =>
-                        budget.category === category &&
+                        normalizeCategory(budget.category) === normalizeCategory(category) &&
                         budget.id !== editingId
                     )
 
