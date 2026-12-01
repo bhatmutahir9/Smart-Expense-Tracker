@@ -13,6 +13,7 @@ import Analytics from './pages/Analytics'
 import Budgets from './pages/Budgets'
 import SavingsGoals from './pages/SavingsGoals'
 import RecurringTransactions from './pages/RecurringTransactions'
+import MonthlyHistory from './pages/MonthlyHistory'
 
 import Navbar from './Components/Navbar'
 
@@ -75,6 +76,7 @@ export default function App() {
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
 
+      {/* Protected application routes */}
       <Route element={<ProtectedRoute />}>
         <Route path="/dashboard" element={<Dashboard />} />
         <Route path="/transactions" element={<Transactions />} />
@@ -85,6 +87,12 @@ export default function App() {
         <Route
           path="/recurring-transactions"
           element={<RecurringTransactions />}
+        />
+
+        {/* Monthly financial history */}
+        <Route
+          path="/monthly-history"
+          element={<MonthlyHistory />}
         />
       </Route>
 
